@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>生成结果</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header>
+    <h1>生成结果</h1>
+  </header>
+
+  <main>
+    <section class="section">
+      <div class="subtitle">影片类型</div>
+      <div class="box">{{ film_type }}</div>
+
+      {% if top_role %}
+      <div class="subtitle">TOP1 角色</div>
+      <div class="badge">{{ top_role }}</div>
+      {% endif %}
+
+      {% if top_desc_cn %}
+      <div class="subtitle">职责（中文）</div>
+      <div class="box">{{ top_desc_cn }}</div>
+      {% endif %}
+
+      {% if top_desc_en %}
+      <div class="subtitle">Responsibilities (EN)</div>
+      <div class="box">{{ top_desc_en }}</div>
+      {% endif %}
+
+      {% if roles_error %}
+      <div class="subtitle">角色生成错误</div>
+      <div class="json-block">{{ roles_error }}</div>
+      {% endif %}
+    </section>
+
+    {% if image_summary %}
+    <section class="section">
+      <h2>图片分析</h2>
+      <div class="image-row">
+        {% if image_base64 %}
+          <img src="data:image/png;base64,{{ image_base64 }}" alt="上传图片" />
+        {% endif %}
+        <pre class="summary-block">{{ image_summary }}</pre>
+      </div>
+    </section>
+    {% endif %}
+
+    <section class="grid-4">
+      <div class="card">
+        <h3>MJ（MidJourney）</h3>
+        <div class="prompt">
+          <h4>中文</h4>
+          <pre>{{ prompts.midjourney.cn }}</pre>
+        </div>
+        <div class="prompt">
+          <h4>English</h4>
+          <pre>{{ prompts.midjourney.en }}</pre>
+        </div>
+      </div>
+      <div class="card">
+        <h3>即梦（JiMeng）</h3>
+        <div class="prompt">
+          <h4>中文</h4>
+          <pre>{{ prompts.jimeng.cn }}</pre>
+        </div>
+        <div class="prompt">
+          <h4>English</h4>
+          <pre>{{ prompts.jimeng.en }}</pre>
+        </div>
+      </div>
+      <div class="card">
+        <h3>可灵（KeLing）</h3>
+        <div class="prompt">
+          <h4>中文</h4>
+          <pre>{{ prompts.keling.cn }}</pre>
+        </div>
+        <div class="prompt">
+          <h4>English</h4>
+          <pre>{{ prompts.keling.en }}</pre>
+        </div>
+      </div>
+      <div class="card">
+        <h3>vidu</h3>
+        <div class="prompt">
+          <h4>中文</h4>
+          <pre>{{ prompts.vidu.cn }}</pre>
+        </div>
+        <div class="prompt">
+          <h4>English</h4>
+          <pre>{{ prompts.vidu.en }}</pre>
+        </div>
+      </div>
+      <div class="card">
+        <h3>google-nano-banana</h3>
+        <div class="prompt">
+          <h4>中文</h4>
+          <pre>{{ prompts.google_nano_banana.cn }}</pre>
+        </div>
+        <div class="prompt">
+          <h4>English</h4>
+          <pre>{{ prompts.google_nano_banana.en }}</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>操作界面 - 异步进度</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header>
+    <h1>操作界面（异步）</h1>
+  </header>
+  <div id="statsBanner" class="stats-banner" style="font-size:12px;color:#444;display:none;">查询轮数：- | Token消耗：-</div>
+  <main>
+    <form action="/workflow/start" method="post" enctype="multipart/form-data" class="form-card" id="opForm">
+      <div class="form-row">
+        <label for="film_type">影片类型</label>
+        <input type="text" id="film_type" name="film_type" placeholder="如：科幻片、悬疑片、纪录片" required />
+      </div>
+      <div class="form-row">
+        <label for="user_input">用户输入</label>
+        <textarea id="user_input" name="user_input" rows="5" placeholder="描述你的创意、风格或画面元素" required></textarea>
+      </div>
+      <div class="form-row">
+        <label for="image_subject">主体图（可选）</label>
+        <input type="file" id="image_subject" name="image_subject" accept="image/*" />
+        <button type="button" id="clear_subject" class="secondary-btn" style="margin-left:8px;">清除</button>
+      </div>
+      <div class="form-row">
+        <label for="image_background">背景图（可选）</label>
+        <input type="file" id="image_background" name="image_background" accept="image/*" />
+        <button type="button" id="clear_background" class="secondary-btn" style="margin-left:8px;">清除</button>
+      </div>
+      <div class="form-row">
+        <label for="image_style">风格图（可选）</label>
+        <input type="file" id="image_style" name="image_style" accept="image/*" />
+        <button type="button" id="clear_style" class="secondary-btn" style="margin-left:8px;">清除</button>
+      </div>
+      <div class="form-row">
+        <button type="submit" id="startBtn">启动任务</button>
+      </div>
+    </form>
+
+    <section id="progressSection" class="section" style="display:none;">
+      <div class="subtitle">处理进度</div>
+      <div>
+        <progress id="progressBar" value="0" max="100" style="width: 100%; height: 20px;"></progress>
+      </div>
+      <ul id="progressLogs" class="list"></ul>
+    </section>
+
+    <section id="roleSection" class="section" style="display:none;"></section>
+    <section id="promptsSection" class="grid-4" style="display:none;"></section>
+    <section id="imageSection" class="section" style="display:none;"></section>
+  </main>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', function() {
+      const form = document.getElementById('opForm');
+      const btn = document.getElementById('startBtn');
+      const progressSection = document.getElementById('progressSection');
+      const progressBar = document.getElementById('progressBar');
+      const progressLogs = document.getElementById('progressLogs');
+      const roleSection = document.getElementById('roleSection');
+      const promptsSection = document.getElementById('promptsSection');
+      const imageSection = document.getElementById('imageSection');
+      const statsBanner = document.getElementById('statsBanner');
+      let pollTimer = null;
+
+      // 清除上传按钮事件绑定
+      const inputSubject = document.getElementById('image_subject');
+      const inputBackground = document.getElementById('image_background');
+      const inputStyle = document.getElementById('image_style');
+      const clearSubject = document.getElementById('clear_subject');
+      const clearBackground = document.getElementById('clear_background');
+      const clearStyle = document.getElementById('clear_style');
+      function clearInput(input) {
+        if (!input) return;
+        input.value = '';
+        const evt = new Event('change');
+        input.dispatchEvent(evt);
+      }
+      if (clearSubject && inputSubject) clearSubject.addEventListener('click', () => clearInput(inputSubject));
+      if (clearBackground && inputBackground) clearBackground.addEventListener('click', () => clearInput(inputBackground));
+      if (clearStyle && inputStyle) clearStyle.addEventListener('click', () => clearInput(inputStyle));
+
+      async function startWorkflow(formData) {
+        const resp = await fetch('/workflow/start', { method: 'POST', body: formData });
+        if (!resp.ok) throw new Error('启动流程失败');
+        return resp.json();
+      }
+      async function fetchStatus(jobId) {
+        const resp = await fetch('/workflow/status/' + jobId);
+        if (!resp.ok) throw new Error('状态查询失败');
+        return resp.json();
+      }
+      async function fetchResult(jobId) {
+        const resp = await fetch('/workflow/result/' + jobId);
+        if (!resp.ok) throw new Error('结果获取失败');
+        return resp.json();
+      }
+
+      function updateProgressUI(status) {
+        progressSection.style.display = 'block';
+        // 使用后端的键名：percent、logs
+        progressBar.value = status.percent || 0;
+        const logs = status.logs || [];
+        progressLogs.innerHTML = logs.map(l => '<li>' + l + '</li>').join('');
+      }
+
+      function renderRole(result) {
+        const { film_type, top_role, top_desc_cn, top_desc_en, roles_error } = result;
+        let html = '';
+        if (film_type) html += '<div class="subtitle">影片类型</div><div class="box">' + film_type + '</div>';
+        if (top_role) html += '<div class="subtitle">TOP1 角色</div><div class="badge">' + top_role + '</div>';
+        if (top_desc_cn) html += '<div class="subtitle">职责（中文）</div><div class="box">' + top_desc_cn + '</div>';
+        if (top_desc_en) html += '<div class="subtitle">Responsibilities (EN)</div><div class="box">' + top_desc_en + '</div>';
+        if (roles_error) html += '<div class="subtitle">角色生成错误</div><div class="json-block">' + roles_error + '</div>';
+        roleSection.innerHTML = html;
+        roleSection.style.display = html ? 'block' : 'none';
+      }
+
+      function renderPrompts(result) {
+        const { prompts } = result;
+        if (!prompts) { promptsSection.style.display = 'none'; return; }
+        function card(title, cn, en) {
+          return '<div class="card">' +
+            '<h3>' + title + '</h3>' +
+            '<div class="prompt"><h4>中文</h4><pre>' + (cn || '') + '</pre></div>' +
+            '<div class="prompt"><h4>English</h4><pre>' + (en || '') + '</pre></div>' +
+          '</div>';
+        }
+        let html = '';
+        if (prompts.midjourney) html += card('MJ（MidJourney）', prompts.midjourney.cn, prompts.midjourney.en);
+        if (prompts.jimeng) html += card('即梦（JiMeng）', prompts.jimeng.cn, prompts.jimeng.en);
+        if (prompts.keling) html += card('可灵（KeLing）', prompts.keling.cn, prompts.keling.en);
+        if (prompts.vidu) html += card('vidu', prompts.vidu.cn, prompts.vidu.en);
+        if (prompts.google_nano_banana) html += card('google-nano-banana', prompts.google_nano_banana.cn, prompts.google_nano_banana.en);
+        promptsSection.innerHTML = html;
+        promptsSection.style.display = html ? 'grid' : 'none';
+      }
+
+      function renderImages(result) {
+        const { image_subject_summary, image_background_summary, image_style_summary, image_subject_base64, image_background_base64, image_style_base64, qwen_subject, qwen_background, qwen_style } = result;
+        let html = '<h2>图片分析</h2>';
+        function block(title, b64, summary, qwen) {
+          let src = '<div class="subtitle">图像来源：' + title + '</div>';
+          let img = b64 ? '<img src="data:image/png;base64,' + b64 + '" alt="' + title + '" />' : '';
+          let sum = summary ? '<pre class="summary-block">' + summary + '</pre>' : '';
+          let q = '';
+          if (qwen) {
+            q += '<div class="subtitle">详细解析</div>';
+            if (qwen.analysis_cn) q += '<div class="box">' + qwen.analysis_cn + '</div>';
+            if (qwen.analysis_en) q += '<div class="box">' + qwen.analysis_en + '</div>';
+            if (qwen.reverse_mj_en) q += '<div class="subtitle">提示词</div><div class="box">' + qwen.reverse_mj_en + '</div>';
+          }
+          return '<div class="image-row">' + src + img + sum + q + '</div>';
+        }
+        if (image_subject_summary || image_subject_base64 || qwen_subject) {
+          html += block('主体图', image_subject_base64, image_subject_summary, qwen_subject);
+        }
+        if (image_background_summary || image_background_base64 || qwen_background) {
+          html += block('背景图', image_background_base64, image_background_summary, qwen_background);
+        }
+        if (image_style_summary || image_style_base64 || qwen_style) {
+          html += block('风格图', image_style_base64, image_style_summary, qwen_style);
+        }
+        imageSection.innerHTML = html;
+        imageSection.style.display = 'block';
+      }
+
+      if (form && btn) {
+        form.addEventListener('submit', async function(e) {
+          e.preventDefault();
+          btn.disabled = true;
+          btn.dataset.originalText = btn.textContent;
+          btn.textContent = '生成中...';
+          // 每次点击都清空上一次结果
+          try { clearInterval(pollTimer); } catch (e) {}
+          progressSection.style.display = 'none';
+          progressBar.value = 0;
+          progressLogs.innerHTML = '';
+          roleSection.innerHTML = '';
+          roleSection.style.display = 'none';
+          promptsSection.innerHTML = '';
+          promptsSection.style.display = 'none';
+          imageSection.innerHTML = '';
+          imageSection.style.display = 'none';
+
+          try {
+            const formData = new FormData(form);
+            if (statsBanner) { statsBanner.style.display = 'none'; statsBanner.textContent = '查询轮数：- | Token消耗：-'; }
+            const { job_id } = await startWorkflow(formData);
+            updateProgressUI({ percent: 0, logs: ['已启动任务：' + job_id] });
+            pollTimer = setInterval(async () => {
+              try {
+                const status = await fetchStatus(job_id);
+                updateProgressUI(status);
+                if ((status.percent || 0) >= 100) {
+                  clearInterval(pollTimer);
+                  const result = await fetchResult(job_id);
+                  if (statsBanner && typeof result.query_count !== 'undefined' && typeof result.total_tokens !== 'undefined') {
+                    statsBanner.textContent = `查询轮数：${result.query_count} | Token消耗：${result.total_tokens}`;
+                    statsBanner.style.display = 'block';
+                  }
+                  renderRole(result);
+                  renderPrompts(result);
+                  renderImages(result); // 图片分析位于最底部
+                  
+                  // 任务完成后隐藏进度条和日志
+                  progressSection.style.display = 'none';
+                  
+                  btn.disabled = false;
+                  btn.textContent = btn.dataset.originalText || '启动任务';
+                }
+              } catch (err) {
+                console.error(err);
+              }
+            }, 1000);
+          } catch (err) {
+            console.error(err);
+            alert('生成失败：' + (err && err.message ? err.message : '未知错误'));
+            btn.disabled = false;
+            btn.textContent = btn.dataset.originalText || '启动任务';
+          }
+        });
+      }
+    });
+  </script>
+</body>
+</html>
