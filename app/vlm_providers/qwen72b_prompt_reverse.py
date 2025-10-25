@@ -4,7 +4,7 @@ import re
 from typing import Optional, Dict, Any, List
 
 from ..http_client import post_json_raw
-from ..config import get_env
+from ..config import get_env, load_prompts_config
 
 
 class Qwen72BPromptReverse:
@@ -29,6 +29,8 @@ class Qwen72BPromptReverse:
             self.timeout = int(get_env("SF_TIMEOUT", get_env("OPENAI_TIMEOUT", "60")))
         except Exception:
             self.timeout = 60
+        # 载入 prompts 配置
+        self.prompts = load_prompts_config().get("qwen_reverse", {})
 
     def _normalize_mj(self, text: str) -> str:
         s = text or ""
@@ -48,10 +50,8 @@ class Qwen72BPromptReverse:
         b64 = base64.b64encode(image_bytes).decode("ascii")
         data_uri = f"data:image/png;base64,{b64}"
         url = f"{self.base_url}/chat/completions"
-        identity = "你是资深影像分析与提示词反推专家，擅长为多平台生成简洁可用的单行提示。"
-        film = (film_type or "电影风格")
-        ui = (user_input or "")
-        guide = (
+        identity = self.prompts.get("identity") or "你是资深影像分析与提示词反推专家，擅长为多平台生成简洁可用的单行提示。"
+        guide = self.prompts.get("guide") or (
             "目标：\n"
             "1) 输出更细分的内容分析（CN/EN）：元素、细节、光影、运镜，以及风格说明与导演风格；\n"
             "2) 提供简洁双语总体分析（CN/EN），突出主体与氛围；\n"
@@ -60,9 +60,8 @@ class Qwen72BPromptReverse:
             "5) 所有输出均需为单行纯文本；除 MJ 英文反推外，禁止出现以 -- 开头的参数；\n"
             "6) 反推文本需包含 '电影风格/cinematic style'，若已包含则不重复。"
         )
-        system = (
-            identity + "\n" + guide + "\n" +
-            "输出严格 JSON，不要代码块，不要多余说明：" +
+        system_prefix = self.prompts.get("system_prefix") or "输出严格 JSON，不要代码块，不要多余说明："
+        json_schema = self.prompts.get("json_schema") or (
             "{"
             "\"analysis_cn\": \"...\","  # 总体分析（中文）\n"
             "\"analysis_en\": \"...\","  # Overall analysis (EN)\n"
@@ -83,6 +82,7 @@ class Qwen72BPromptReverse:
             "\"reverse_mj_en\": \"...\""    # MJ 英文反推\n"
             "}"
         )
+        system = identity + "\n" + guide + "\n" + system_prefix + json_schema
 
         messages: List[Dict[str, Any]] = [
             {
@@ -93,7 +93,7 @@ class Qwen72BPromptReverse:
                 "role": "user",
                 "content": [
                     {"type": "image_url", "image_url": {"url": data_uri, "detail": "high"}},
-                    {"type": "text", "text": f"影片类型：{film}\n用户输入（参考）：{ui}"},
+                    {"type": "text", "text": (self.prompts.get("user_template") or "影片类型：{film}\n用户输入（参考）：{user_input}").format(film=(film_type or "电影风格"), user_input=(user_input or ""))},
                 ],
             },
         ]

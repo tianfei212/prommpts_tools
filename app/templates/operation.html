@@ -22,18 +22,27 @@
         <textarea id="user_input" name="user_input" rows="5" placeholder="描述你的创意、风格或画面元素" required></textarea>
       </div>
       <div class="form-row">
-        <label for="image_subject">主体图（可选）</label>
-        <input type="file" id="image_subject" name="image_subject" accept="image/*" />
+        <label for="subject_image">主体图：</label>
+        <input type="file" id="image_subject" name="image_subject" accept="image/*">
+        <div style="margin:6px 0;">
+          <img id="thumb_subject_img" alt="主体图预览" style="max-width:160px; max-height:120px; display:none; border:1px solid #ccc;" />
+        </div>
         <button type="button" id="clear_subject" class="secondary-btn" style="margin-left:8px;">清除</button>
       </div>
       <div class="form-row">
-        <label for="image_background">背景图（可选）</label>
-        <input type="file" id="image_background" name="image_background" accept="image/*" />
+        <label for="background_image">背景图：</label>
+        <input type="file" id="image_background" name="image_background" accept="image/*">
+        <div style="margin:6px 0;">
+          <img id="thumb_background_img" alt="背景图预览" style="max-width:160px; max-height:120px; display:none; border:1px solid #ccc;" />
+        </div>
         <button type="button" id="clear_background" class="secondary-btn" style="margin-left:8px;">清除</button>
       </div>
       <div class="form-row">
-        <label for="image_style">风格图（可选）</label>
-        <input type="file" id="image_style" name="image_style" accept="image/*" />
+        <label for="style_image">风格图：</label>
+        <input type="file" id="image_style" name="image_style" accept="image/*">
+        <div style="margin:6px 0;">
+          <img id="thumb_style_img" alt="风格图预览" style="max-width:160px; max-height:120px; display:none; border:1px solid #ccc;" />
+        </div>
         <button type="button" id="clear_style" class="secondary-btn" style="margin-left:8px;">清除</button>
       </div>
       <div class="form-row">
@@ -67,19 +76,40 @@
       const statsBanner = document.getElementById('statsBanner');
       let pollTimer = null;
 
-      // 清除上传按钮事件绑定
+      // 上传控件与清除按钮
       const inputSubject = document.getElementById('image_subject');
       const inputBackground = document.getElementById('image_background');
       const inputStyle = document.getElementById('image_style');
       const clearSubject = document.getElementById('clear_subject');
       const clearBackground = document.getElementById('clear_background');
       const clearStyle = document.getElementById('clear_style');
+
       function clearInput(input) {
         if (!input) return;
         input.value = '';
         const evt = new Event('change');
         input.dispatchEvent(evt);
       }
+
+      // 缩略图预览绑定
+      function bindThumb(inputEl, imgEl){
+        if(!inputEl || !imgEl) return;
+        inputEl.addEventListener('change', () => {
+          const file = inputEl.files && inputEl.files[0];
+          if(!file){
+            imgEl.style.display = 'none';
+            imgEl.src = '';
+            return;
+          }
+          const url = URL.createObjectURL(file);
+          imgEl.src = url;
+          imgEl.style.display = 'inline-block';
+        });
+      }
+      bindThumb(inputSubject, document.getElementById('thumb_subject_img'));
+      bindThumb(inputBackground, document.getElementById('thumb_background_img'));
+      bindThumb(inputStyle, document.getElementById('thumb_style_img'));
+
       if (clearSubject && inputSubject) clearSubject.addEventListener('click', () => clearInput(inputSubject));
       if (clearBackground && inputBackground) clearBackground.addEventListener('click', () => clearInput(inputBackground));
       if (clearStyle && inputStyle) clearStyle.addEventListener('click', () => clearInput(inputStyle));
@@ -102,7 +132,6 @@
 
       function updateProgressUI(status) {
         progressSection.style.display = 'block';
-        // 使用后端的键名：percent、logs
         progressBar.value = status.percent || 0;
         const logs = status.logs || [];
         progressLogs.innerHTML = logs.map(l => '<li>' + l + '</li>').join('');
@@ -141,11 +170,25 @@
       }
 
       function renderImages(result) {
-        const { image_subject_summary, image_background_summary, image_style_summary, image_subject_base64, image_background_base64, image_style_base64, qwen_subject, qwen_background, qwen_style } = result;
+        const {
+          image_subject_summary,
+          image_background_summary,
+          image_style_summary,
+          image_subject_base64,
+          image_background_base64,
+          image_style_base64,
+          image_subject_mime,
+          image_background_mime,
+          image_style_mime,
+          qwen_subject,
+          qwen_background,
+          qwen_style,
+        } = result || {};
         let html = '<h2>图片分析</h2>';
-        function block(title, b64, summary, qwen) {
+        function block(title, b64, mime, summary, qwen) {
           let src = '<div class="subtitle">图像来源：' + title + '</div>';
-          let img = b64 ? '<img src="data:image/png;base64,' + b64 + '" alt="' + title + '" />' : '';
+          const m = mime || 'image/png';
+          let img = b64 ? '<img src="data:' + m + ';base64,' + b64 + '" alt="' + title + '" />' : '';
           let sum = summary ? '<pre class="summary-block">' + summary + '</pre>' : '';
           let q = '';
           if (qwen) {
@@ -157,13 +200,13 @@
           return '<div class="image-row">' + src + img + sum + q + '</div>';
         }
         if (image_subject_summary || image_subject_base64 || qwen_subject) {
-          html += block('主体图', image_subject_base64, image_subject_summary, qwen_subject);
+          html += block('主体图', image_subject_base64, image_subject_mime, image_subject_summary, qwen_subject);
         }
         if (image_background_summary || image_background_base64 || qwen_background) {
-          html += block('背景图', image_background_base64, image_background_summary, qwen_background);
+          html += block('背景图', image_background_base64, image_background_mime, image_background_summary, qwen_background);
         }
         if (image_style_summary || image_style_base64 || qwen_style) {
-          html += block('风格图', image_style_base64, image_style_summary, qwen_style);
+          html += block('风格图', image_style_base64, image_style_mime, image_style_summary, qwen_style);
         }
         imageSection.innerHTML = html;
         imageSection.style.display = 'block';
@@ -205,11 +248,9 @@
                   }
                   renderRole(result);
                   renderPrompts(result);
-                  renderImages(result); // 图片分析位于最底部
-                  
+                  renderImages(result);
                   // 任务完成后隐藏进度条和日志
                   progressSection.style.display = 'none';
-                  
                   btn.disabled = false;
                   btn.textContent = btn.dataset.originalText || '启动任务';
                 }

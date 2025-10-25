@@ -21,6 +21,7 @@ from .llm_client import get_llm_client_from_env
 from .vlm_client import VLMClient
 import logging
 import uuid
+import asyncio
 from .vlm_providers.qwen72b_prompt_reverse import Qwen72BPromptReverse
 from threading import RLock
 
@@ -128,33 +129,43 @@ async def workflow(
     # Step 2.1: 传统 VLM 简要分析（保留）
     if any([data_subject, data_background, data_style]):
         vlm_client = VLMClient.from_env()
+        subj_task = None
+        back_task = None
+        style_task = None
         if data_subject:
             add_log("发起主体图简要分析…")
-            try:
-                image_subject_summary = vlm_client.analyze_image(data_subject, image_type="主体图")
-                add_log("完成主体图简要分析。")
-            except Exception as e:
-                image_subject_summary = f"图片分析失败（主体图）：{e}"
-                add_log("主体图简要分析失败。")
             image_subject_base64 = base64.b64encode(data_subject).decode("ascii")
+            subj_task = asyncio.create_task(asyncio.to_thread(vlm_client.analyze_image, data_subject, image_type="主体图"))
         if data_background:
             add_log("发起背景图简要分析…")
-            try:
-                image_background_summary = vlm_client.analyze_image(data_background, image_type="背景图")
-                add_log("完成背景图简要分析。")
-            except Exception as e:
-                image_background_summary = f"图片分析失败（背景图）：{e}"
-                add_log("背景图简要分析失败。")
             image_background_base64 = base64.b64encode(data_background).decode("ascii")
+            back_task = asyncio.create_task(asyncio.to_thread(vlm_client.analyze_image, data_background, image_type="背景图"))
         if data_style:
             add_log("发起风格图简要分析…")
-            try:
-                image_style_summary = vlm_client.analyze_image(data_style, image_type="风格图")
-                add_log("完成风格图简要分析。")
-            except Exception as e:
-                image_style_summary = f"图片分析失败（风格图）：{e}"
-                add_log("风格图简要分析失败。")
             image_style_base64 = base64.b64encode(data_style).decode("ascii")
+            style_task = asyncio.create_task(asyncio.to_thread(vlm_client.analyze_image, data_style, image_type="风格图"))
+        # 并发等待各分析结果
+        try:
+            if subj_task:
+                image_subject_summary = await subj_task
+                add_log("完成主体图简要分析。")
+        except Exception as e:
+            image_subject_summary = f"图片分析失败（主体图）：{e}"
+            add_log("主体图简要分析失败。")
+        try:
+            if back_task:
+                image_background_summary = await back_task
+                add_log("完成背景图简要分析。")
+        except Exception as e:
+            image_background_summary = f"图片分析失败（背景图）：{e}"
+            add_log("背景图简要分析失败。")
+        try:
+            if style_task:
+                image_style_summary = await style_task
+                add_log("完成风格图简要分析。")
+        except Exception as e:
+            image_style_summary = f"图片分析失败（风格图）：{e}"
+            add_log("风格图简要分析失败。")
 
     # Step 2.2: Qwen72B 细分分析（元素/细节/光影/运镜/风格/导演风格）
     qwen_subject = None
@@ -163,10 +174,19 @@ async def workflow(
     if any([data_subject, data_background, data_style]):
         try:
             qwen = Qwen72BPromptReverse()
+            tasks = {}
             if data_subject:
                 add_log("发起主体图细分分析（元素/细节/光影/运镜/风格/导演风格）…")
+                tasks["subject"] = asyncio.create_task(asyncio.to_thread(qwen.analyze_and_reverse, data_subject, film_type=film_type, user_input=user_input))
+            if data_background:
+                add_log("发起背景图细分分析…")
+                tasks["background"] = asyncio.create_task(asyncio.to_thread(qwen.analyze_and_reverse, data_background, film_type=film_type, user_input=user_input))
+            if data_style:
+                add_log("发起风格图细分分析…")
+                tasks["style"] = asyncio.create_task(asyncio.to_thread(qwen.analyze_and_reverse, data_style, film_type=film_type, user_input=user_input))
+            if "subject" in tasks:
                 try:
-                    qwen_subject = qwen.analyze_and_reverse(data_subject, film_type=film_type, user_input=user_input)
+                    qwen_subject = await tasks["subject"]
                     add_log("完成主体图细分分析。")
                 except Exception as e:
                     qwen_subject = {
@@ -180,10 +200,9 @@ async def workflow(
                         "reverse_cn": "", "reverse_en": "", "reverse_mj_en": ""
                     }
                     add_log("主体图细分分析失败。")
-            if data_background:
-                add_log("发起背景图细分分析…")
+            if "background" in tasks:
                 try:
-                    qwen_background = qwen.analyze_and_reverse(data_background, film_type=film_type, user_input=user_input)
+                    qwen_background = await tasks["background"]
                     add_log("完成背景图细分分析。")
                 except Exception as e:
                     qwen_background = {
@@ -197,10 +216,9 @@ async def workflow(
                         "reverse_cn": "", "reverse_en": "", "reverse_mj_en": ""
                     }
                     add_log("背景图细分分析失败。")
-            if data_style:
-                add_log("发起风格图细分分析…")
+            if "style" in tasks:
                 try:
-                    qwen_style = qwen.analyze_and_reverse(data_style, film_type=film_type, user_input=user_input)
+                    qwen_style = await tasks["style"]
                     add_log("完成风格图细分分析。")
                 except Exception as e:
                     qwen_style = {
@@ -504,33 +522,67 @@ def run_workflow_job(
     image_subject_base64 = None
     image_background_base64 = None
     image_style_base64 = None
+    image_subject_mime = None
+    image_background_mime = None
+    image_style_mime = None
     vlm = None
+    # 预先生成缩略图所需的 base64 与 mime
+    def _detect_mime(data: Optional[bytes]) -> Optional[str]:
+        if not data:
+            return None
+        b = data
+        try:
+            if b.startswith(b"\x89PNG\r\n\x1a\n"):
+                return "image/png"
+            if b.startswith(b"\xff\xd8\xff"):
+                return "image/jpeg"
+            if b.startswith(b"GIF87a") or b.startswith(b"GIF89a"):
+                return "image/gif"
+        except Exception:
+            pass
+        return "image/png"
+    if data_subject:
+        image_subject_base64 = base64.b64encode(data_subject).decode("ascii")
+        image_subject_mime = _detect_mime(data_subject)
+    if data_background:
+        image_background_base64 = base64.b64encode(data_background).decode("ascii")
+        image_background_mime = _detect_mime(data_background)
+    if data_style:
+        image_style_base64 = base64.b64encode(data_style).decode("ascii")
+        image_style_mime = _detect_mime(data_style)
+
     if any([data_subject, data_background, data_style]):
         vlm = VLMClient.from_env()
-        if data_subject:
-            _log(job_id, "发起主体图简要分析…", 25)
-            try:
-                image_subject_summary = vlm.analyze_image(data_subject, image_type="主体图")
-                _log(job_id, "完成主体图简要分析。", 30)
-            except Exception:
-                _log(job_id, "主体图简要分析失败。", 30)
-            image_subject_base64 = base64.b64encode(data_subject).decode("ascii")
-        if data_background:
-            _log(job_id, "发起背景图简要分析…", 35)
-            try:
-                image_background_summary = vlm.analyze_image(data_background, image_type="背景图")
-                _log(job_id, "完成背景图简要分析。", 40)
-            except Exception:
-                _log(job_id, "背景图简要分析失败。", 40)
-            image_background_base64 = base64.b64encode(data_background).decode("ascii")
-        if data_style:
-            _log(job_id, "发起风格图简要分析…", 45)
-            try:
-                image_style_summary = vlm.analyze_image(data_style, image_type="风格图")
-                _log(job_id, "完成风格图简要分析。", 50)
-            except Exception:
-                _log(job_id, "风格图简要分析失败。", 50)
-            image_style_base64 = base64.b64encode(data_style).decode("ascii")
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            futures = {}
+            if data_subject:
+                _log(job_id, "发起主体图简要分析…", 25)
+                futures["subject"] = ex.submit(vlm.analyze_image, data_subject, image_type="主体图")
+            if data_background:
+                _log(job_id, "发起背景图简要分析…", 28)
+                futures["background"] = ex.submit(vlm.analyze_image, data_background, image_type="背景图")
+            if data_style:
+                _log(job_id, "发起风格图简要分析…", 30)
+                futures["style"] = ex.submit(vlm.analyze_image, data_style, image_type="风格图")
+            if "subject" in futures:
+                try:
+                    image_subject_summary = futures["subject"].result()
+                    _log(job_id, "完成主体图简要分析。", 32)
+                except Exception:
+                    _log(job_id, "主体图简要分析失败。", 32)
+            if "background" in futures:
+                try:
+                    image_background_summary = futures["background"].result()
+                    _log(job_id, "完成背景图简要分析。", 34)
+                except Exception:
+                    _log(job_id, "背景图简要分析失败。", 34)
+            if "style" in futures:
+                try:
+                    image_style_summary = futures["style"].result()
+                    _log(job_id, "完成风格图简要分析。", 36)
+                except Exception:
+                    _log(job_id, "风格图简要分析失败。", 36)
 
     qwen_subject = None
     qwen_background = None
@@ -538,18 +590,36 @@ def run_workflow_job(
     if any([data_subject, data_background, data_style]):
         try:
             qwen = Qwen72BPromptReverse()
-            if data_subject:
-                _log(job_id, "发起主体图细分分析…", 60)
-                qwen_subject = qwen.analyze_and_reverse(data_subject, film_type=film_type, user_input=user_input)
-                _log(job_id, "完成主体图细分分析。", 70)
-            if data_background:
-                _log(job_id, "发起背景图细分分析…", 72)
-                qwen_background = qwen.analyze_and_reverse(data_background, film_type=film_type, user_input=user_input)
-                _log(job_id, "完成背景图细分分析。", 78)
-            if data_style:
-                _log(job_id, "发起风格图细分分析…", 80)
-                qwen_style = qwen.analyze_and_reverse(data_style, film_type=film_type, user_input=user_input)
-                _log(job_id, "完成风格图细分分析。", 85)
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                futures = {}
+                if data_subject:
+                    _log(job_id, "发起主体图细分分析…", 40)
+                    futures["subject"] = ex.submit(qwen.analyze_and_reverse, data_subject, film_type=film_type, user_input=user_input)
+                if data_background:
+                    _log(job_id, "发起背景图细分分析…", 45)
+                    futures["background"] = ex.submit(qwen.analyze_and_reverse, data_background, film_type=film_type, user_input=user_input)
+                if data_style:
+                    _log(job_id, "发起风格图细分分析…", 50)
+                    futures["style"] = ex.submit(qwen.analyze_and_reverse, data_style, film_type=film_type, user_input=user_input)
+                if "subject" in futures:
+                    try:
+                        qwen_subject = futures["subject"].result()
+                        _log(job_id, "完成主体图细分分析。", 55)
+                    except Exception:
+                        _log(job_id, "主体图细分分析失败。", 55)
+                if "background" in futures:
+                    try:
+                        qwen_background = futures["background"].result()
+                        _log(job_id, "完成背景图细分分析。", 60)
+                    except Exception:
+                        _log(job_id, "背景图细分分析失败。", 60)
+                if "style" in futures:
+                    try:
+                        qwen_style = futures["style"].result()
+                        _log(job_id, "完成风格图细分分析。", 65)
+                    except Exception:
+                        _log(job_id, "风格图细分分析失败。", 65)
         except Exception:
             _log(job_id, "初始化细分分析模块失败，跳过细分分析。", 85)
 
@@ -623,6 +693,9 @@ def run_workflow_job(
             "image_subject_base64": image_subject_base64,
             "image_background_base64": image_background_base64,
             "image_style_base64": image_style_base64,
+            "image_subject_mime": image_subject_mime,
+            "image_background_mime": image_background_mime,
+            "image_style_mime": image_style_mime,
             "qwen_subject": qwen_subject,
             "qwen_background": qwen_background,
             "qwen_style": qwen_style,

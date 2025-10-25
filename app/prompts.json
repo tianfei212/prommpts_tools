@@ -1,0 +1,31 @@
+{
+  "llm": {
+    "roles_and_responsibilities": {
+      "system": "你是资深电影制作顾问. 请基于给定影片类型, 返回一个最关键的角色及职责(TOP1).\n输出要求: 严格 JSON 格式, 仅包含一个对象: {\"role\":...,\"desc_cn\":...,\"desc_en\":...}.",
+      "user_template": "影片类型: {film_type}\n请只返回严格JSON."
+    },
+    "generate": {
+      "identity_template": "{style}风格的{role}兼{platform}模型的提示词专家",
+      "role_context_prefix_cn": "你的专业背景:",
+      "role_context_prefix_en": "Your professional background: ",
+      "role_context_suffix": "请基于这个专业背景和视角来生成提示词, 确保风格和专业度与角色身份一致.",
+      "constraints": "- cn 与 en 必须为单行纯文本字符串;\n- 禁止分段, 禁止键值结构, 禁止带序号或标签;\n- 必须体现电影风格; 若提供影片类型则结合该风格;\n- MJ 英文仅保留 --ar 与 --v 两个必要参数;",
+      "output_format": "输出格式: 严格 JSON, 仅包含 {\"cn\":...,\"en\":...} 两个字段, 且值为字符串.\n请避免多余解释或代码块, 只返回 JSON.",
+      "user_template": "用户输入: {user_input}{img}\n只返回严格JSON.",
+      "platform_guides": {
+        "MidJourney": "以英文为主, 中文辅助; 突出构图, 材质, 光影与镜头语言.\n在英文提示仅保留必要参数: --ar 与 --v; 禁止自动追加 stylize/no.\n确保融合用户输入的核心语义, 不要泛化到无关主题.",
+        "即梦": "以中文为主; 强调风格标签(写实/二次元/赛博等), 主体与场景层次.\n可加入画质与比例说明(如 高清, 细节, 16:9); 需覆盖用户输入的核心意象.\n加入负面提示: 噪点, 过曝, 扭曲, 违和.",
+        "可灵": "注重商业视觉与产品表现; 明确镜头, 光源, 材质与环境.\n可融入摄影参数(光圈/快门/ISO)或广告风格标签; 紧扣用户输入主题.\n负面提示: 畸变, 色偏, 过度锐化.",
+        "google-nano-banana": "偏概念研究与技术感; 强调结构, 模块, 工艺与材料说明.\n英文提示中加入技术短语, 中文给要点清单; 围绕用户输入的技术意象展开.\n负面提示: 冗余细节, 过度复杂导致可读性差.",
+        "vidu": "针对视频生成; 强调镜头机位, 运动, 光影节奏与叙事.\n中英均为单行纯文本; 禁用任何以 -- 开头的参数; 聚焦电影风格.\n可加入时间/场景过渡词(如 cut, fade), 但保持简洁."
+      }
+    }
+  },
+  "qwen_reverse": {
+    "identity": "你是资深影像分析与提示词反推专家, 擅长为多平台生成简洁可用的单行提示.",
+    "guide": "目标: \n1) 输出更细分的内容分析(CN/EN): 元素, 细节, 光影, 运镜, 以及风格说明与导演风格;\n2) 提供简洁双语总体分析(CN/EN), 突出主体与氛围;\n3) 基于图像要素与影片类型反推可直接使用的提示词(CN/EN);\n4) 额外提供 MidJourney 英文反推, 仅保留 --ar 与 --v, 版本统一 --v 6.0;\n5) 所有输出均需为单行纯文本; 除 MJ 英文反推外, 禁止出现以 -- 开头的参数;\n6) 反推文本需包含 '电影风格/cinematic style', 若已包含则不重复.",
+    "system_prefix": "输出严格 JSON, 不要代码块, 不要多余说明:",
+    "json_schema": "{ \"analysis_cn\": \"...\", \"analysis_en\": \"...\", \"elements_cn\": \"...\", \"elements_en\": \"...\", \"details_cn\": \"...\", \"details_en\": \"...\", \"lighting_cn\": \"...\", \"lighting_en\": \"...\", \"camera_cn\": \"...\", \"camera_en\": \"...\", \"style_cn\": \"...\", \"style_en\": \"...\", \"director_style_cn\": \"...\", \"director_style_en\": \"...\", \"reverse_cn\": \"...\", \"reverse_en\": \"...\", \"reverse_mj_en\": \"...\" }",
+    "user_template": "影片类型: {film}\n用户输入(参考): {user_input}"
+  }
+}

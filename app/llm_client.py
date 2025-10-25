@@ -3,9 +3,86 @@ import json
 import time
 import re
 from typing import Dict, Optional, List, Any, Callable
+from concurrent.futures import ThreadPoolExecutor
 
-from .config import load_provider_config, get_provider_name
+from .config import load_provider_config, get_provider_name, load_prompts_config
 from .providers import LLMProvider, OpenAIProvider, AnthropicProvider, GeminiProvider, SiliconFlowProvider
+
+# 辅助函数：统一清理为单行
+def _sanitize_single_line(s: Any) -> str:
+    s = "" if s is None else str(s)
+    return re.sub(r"\s+", " ", s).strip()
+
+# 辅助函数：将字典或列表等结构扁平化为单行字符串
+def _flatten_field(v: Any) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return _sanitize_single_line(v)
+    if isinstance(v, (list, tuple)):
+        parts = [(_sanitize_single_line(x) if not isinstance(x, dict) else _sanitize_single_line(" ".join(str(val) for val in x.values()))) for x in v]
+        return _sanitize_single_line(" ".join([p for p in parts if p]))
+    if isinstance(v, dict):
+        # 仅保留值，避免键标签
+        parts = [str(val) for val in v.values()]
+        return _sanitize_single_line(" ".join([p for p in parts if p]))
+    return _sanitize_single_line(v)
+
+# 移除常见的段落标签或前缀（如 中文: 英文: 提示词: 等）
+def _strip_section_labels(s: str) -> str:
+    if not s:
+        return ""
+    t = s
+    # 去除常见标签前缀
+    t = re.sub(r"^(?:\s*(?:cn|zh|中文|chinese)\s*[:：]\s*)", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"^(?:\s*(?:en|english|英文)\s*[:：]\s*)", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"^(?:\s*(?:prompt|提示词|提示)\s*[:：]\s*)", "", t, flags=re.IGNORECASE)
+    # 去除类似 [cn] [en] 标签
+    t = re.sub(r"\[(?:cn|zh|chinese|en|english|英文|中文)\]\s*", "", t, flags=re.IGNORECASE)
+    return _sanitize_single_line(t)
+
+# 在中文提示中注入影片风格（避免重复）
+def _inject_film_style_cn(s: str, film_type: Optional[str]) -> str:
+    if not s:
+        return s or ""
+    if film_type:
+        # 如果已有风格字样或包含影片类型关键字则跳过
+        if ("风格" in s) or (str(film_type) in s):
+            return _sanitize_single_line(s)
+        return _sanitize_single_line(f"{s}，电影风格：{film_type}")
+    return _sanitize_single_line(s)
+
+# 英文提示风格规范化（目前保持原样，主要用于去重）
+def _inject_film_style_en(s: str) -> str:
+    # 如需强制注入，可在此加入 film_type 参数，但现有调用未传入
+    # 简单去重：将多余空白与重复的 'film style' 片段合并
+    t = _sanitize_single_line(s)
+    t = re.sub(r"(film\s+style\s*:\s*){2,}", r"film style: ", t, flags=re.IGNORECASE)
+    return t
+
+# 仅保留 --ar 与 --v 两个 MJ 参数，移除其他形如 --xxx 的参数
+def _normalize_midjourney(s: str) -> str:
+    if not s:
+        return ""
+    allowed = {"--ar", "--v"}
+    tokens = _sanitize_single_line(s).split()
+    kept = []
+    for tok in tokens:
+        if tok.startswith("--"):
+            if any(tok.startswith(a) for a in allowed):
+                kept.append(tok)
+            # 其他 --xxx 参数丢弃
+        else:
+            kept.append(tok)
+    return _sanitize_single_line(" ".join(kept))
+
+# 非 MJ 平台移除所有以 -- 开头的参数
+def _strip_mj_params(s: str) -> str:
+    if not s:
+        return ""
+    tokens = _sanitize_single_line(s).split()
+    kept = [tok for tok in tokens if not tok.startswith("--")]
+    return _sanitize_single_line(" ".join(kept))
 
 
 class LLMClient:
@@ -18,6 +95,8 @@ class LLMClient:
         # 统计信息
         self.query_count = 0
         self.total_tokens = 0
+        # 加载提示词配置（JSON）
+        self.prompts = load_prompts_config()
 
     @staticmethod
     def from_env() -> "LLMClient":
@@ -84,11 +163,13 @@ class LLMClient:
 
     def roles_and_responsibilities(self, film_type: str) -> Dict:
         """Ask LLM to return TOP1 role and responsibilities for a given film type."""
-        sys = (
+        rr_cfg = (self.prompts.get("llm", {}).get("roles_and_responsibilities", {}))
+        sys = rr_cfg.get("system") or (
             "你是资深电影制作顾问。请基于给定影片类型，返回一个最关键的角色及职责（TOP1）。\n"
             "输出要求：严格 JSON 格式，仅包含一个对象：{\"role\":...,\"desc_cn\":...,\"desc_en\":...}。"
         )
-        user = f"影片类型：{film_type}\n请只返回严格JSON。"
+        user_tmpl = rr_cfg.get("user_template") or "影片类型：{film_type}\n请只返回严格JSON。"
+        user = user_tmpl.format(film_type=film_type)
         messages = [{"role": "system", "content": sys}, {"role": "user", "content": user}]
         try:
             text = self._complete_with_retry(messages)
@@ -128,7 +209,8 @@ class LLMClient:
         role_desc_en = str(top_desc_en or "").strip()
         img = f"\n图像要素：{image_summary}" if image_summary else ""
 
-        platform_guides = {
+        gen_cfg = (self.prompts.get("llm", {}).get("generate", {}))
+        platform_guides = gen_cfg.get("platform_guides") or {
             "MidJourney": (
                 "以英文为主、中文辅助；突出构图、材质、光影与镜头语言。\n"
                 "在英文提示仅保留必要参数：--ar 与 --v；禁止自动追加 stylize/no。\n"
@@ -156,104 +238,39 @@ class LLMClient:
             ),
         }
 
-        def _sanitize_single_line(text: Any) -> str:
-            if not isinstance(text, str):
-                text = str(text)
-            return re.sub(r"\s+", " ", text).strip()
-
-        def _flatten_field(field: Any) -> str:
-            if field is None:
-                return ""
-            if isinstance(field, str):
-                return _sanitize_single_line(field)
-            if isinstance(field, dict):
-                parts = []
-                for k, v in field.items():
-                    k_s = _sanitize_single_line(str(k))
-                    v_s = _sanitize_single_line(v)
-                    if v_s:
-                        parts.append(f"{k_s} {v_s}")
-                    else:
-                        parts.append(k_s)
-                return _sanitize_single_line(", ".join(parts))
-            if isinstance(field, (list, tuple)):
-                parts = [_sanitize_single_line(x) for x in field if _sanitize_single_line(x)]
-                return _sanitize_single_line(", ".join(parts))
-            return _sanitize_single_line(field)
-
-        def _strip_section_labels(text: str) -> str:
-            cleaned = re.sub(r"\s*\d+\)\s*[^:：]+[:：]\s*", " ", text)
-            return _sanitize_single_line(cleaned)
-
-        def _normalize_midjourney(text: str) -> str:
-            s = text
-            # 清理可能导致解析异常的权重与标签
-            s = s.replace("—", "-").replace("–", "-")
-            s = re.sub(r"\bMJ:\s*", "", s, flags=re.IGNORECASE)
-            s = re.sub(r"\s-([a-zA-Z])", r" --\1", s)
-            s = s.replace("::", ":")
-            s = re.sub(r"\(([^)]+):\s*\d+(?:\.\d+)?\)", r"\1", s)
-            # 统一版本并确保存在
-            if re.search(r"--v\s*[0-9\.]+", s):
-                s = re.sub(r"--v\s*[0-9\.]+", "--v 6.0", s)
-            else:
-                s += " --v 6.0"
-            # 仅保留必要参数 --ar 与 --v
-            if "--ar" not in s:
-                s += " --ar 16:9"
-            # 不自动添加 stylize/no，尊重用户或模型已有内容
-            return _sanitize_single_line(s)
-
-        def _inject_film_style_cn(text: str, film: Optional[str]) -> str:
-            base = f"{film}电影风格" if film else "电影风格"
-            if "电影风格" in text:
-                return _sanitize_single_line(text)
-            return _sanitize_single_line(f"{base}，{text}")
-
-        def _inject_film_style_en(text: str) -> str:
-            # 如果已包含 cinematic 相关词则不重复注入
-            if re.search(r"\bcinematic\b", text, flags=re.IGNORECASE):
-                return _sanitize_single_line(text)
-            # 在参数前插入风格词
-            parts = text.split(" --", 1)
-            pre = parts[0].strip()
-            post = (" --" + parts[1]) if len(parts) > 1 else ""
-            pre2 = f"cinematic style, {pre}" if pre else "cinematic style"
-            return _sanitize_single_line(f"{pre2} {post}")
-
-        def _strip_mj_params(text: str) -> str:
-            # 移除所有以双连字符开头的 MJ 风格参数片段（如 --ar, --v, --stylize, --no 等）
-            if not text:
-                return ""
-            s = re.sub(r"\s--[a-zA-Z][\w-]*(?:\s+[\w.:/x-]+)?", " ", text)
-            return _sanitize_single_line(s)
-
         def call_platform(platform: str) -> Dict[str, str]:
-            identity = f"{style}风格的{role}兼{platform}模型的提示词专家"
+            identity_tmpl = gen_cfg.get("identity_template", "{style}风格的{role}兼{platform}模型的提示词专家")
+            identity = identity_tmpl.format(style=style, role=role, platform=platform)
             guide = platform_guides.get(platform, "请根据平台特点进行优化。")
-            
+
             # 构建角色职责说明
             role_context = ""
             if role_desc_cn:
-                role_context += f"\n你的专业背景：{role_desc_cn}"
+                role_context += f"\n{gen_cfg.get('role_context_prefix_cn', '你的专业背景：')}{role_desc_cn}"
             if role_desc_en:
-                role_context += f"\nYour professional background: {role_desc_en}"
+                role_context += f"\n{gen_cfg.get('role_context_prefix_en', 'Your professional background: ')}{role_desc_en}"
             if role_context:
-                role_context += "\n请基于这个专业背景和视角来生成提示词，确保风格和专业度与角色身份一致。"
-            
+                role_context += "\n" + gen_cfg.get("role_context_suffix", "请基于这个专业背景和视角来生成提示词，确保风格和专业度与角色身份一致。")
+
+            constraints = gen_cfg.get("constraints", (
+                "- cn 与 en 必须为单行纯文本字符串；\n"
+                "- 禁止分段、禁止键值结构、禁止带序号或标签；\n"
+                "- 必须体现电影风格；若提供影片类型则结合该风格；\n"
+                "- MJ 英文仅保留 --ar 与 --v 两个必要参数；"
+            ))
+            output_format = gen_cfg.get("output_format", (
+                "输出格式：严格 JSON，仅包含 {\"cn\":...,\"en\":...} 两个字段，且值为字符串。\n"
+                "请避免多余解释或代码块，只返回 JSON。"
+            ))
+
             sys = (
                 "你现在的身份设定为：" + identity + "。" + role_context + "\n"
                 "职责：根据用户输入的内容" + ("（包含图像要素）" if image_summary else "") + "生成该平台的中文与英文提示词。\n"
                 "平台指南：" + guide + "\n"
-                "严格约束：\n"
-                "- cn 与 en 必须为单行纯文本字符串；\n"
-                "- 禁止分段、禁止键值结构、禁止带序号或标签；\n"
-                "- 必须体现电影风格；若提供影片类型则结合该风格；\n"
-                "- MJ 英文仅保留 --ar 与 --v 两个必要参数；\n"
-                "输出格式：严格 JSON，仅包含 {\"cn\":...,\"en\":...} 两个字段，且值为字符串。\n"
-                "请避免多余解释或代码块，只返回 JSON。"
+                "严格约束：\n" + constraints + "\n" + output_format
             )
-            user = f"用户输入：{user_input}{img}\n只返回严格JSON。"
+            user_tmpl = gen_cfg.get("user_template", "用户输入：{user_input}{img}\n只返回严格JSON。")
+            user = user_tmpl.format(user_input=user_input, img=img)
             messages = [{"role": "system", "content": sys}, {"role": "user", "content": user}]
             # 按模型记录发起状态
             if log_fn:
@@ -319,13 +336,18 @@ class LLMClient:
                         pass
                 return {"cn": s_cn, "en": s_en}
 
-        result = {
-            "midjourney": call_platform("MidJourney"),
-            "jimeng": call_platform("即梦"),
-            "keling": call_platform("可灵"),
-            "google_nano_banana": call_platform("google-nano-banana"),
-            "vidu": call_platform("vidu"),
+        platforms = {
+            "midjourney": "MidJourney",
+            "jimeng": "即梦",
+            "keling": "可灵",
+            "google_nano_banana": "google-nano-banana",
+            "vidu": "vidu",
         }
+        result = {}
+        with ThreadPoolExecutor(max_workers=min(5, len(platforms))) as ex:
+            future_map = {key: ex.submit(call_platform, plat) for key, plat in platforms.items()}
+            for key, fut in future_map.items():
+                result[key] = fut.result()
         for k in ["midjourney", "jimeng", "keling", "google_nano_banana", "vidu"]:
             result[k].setdefault("cn", "")
             result[k].setdefault("en", "")

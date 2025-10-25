@@ -1,5 +1,7 @@
 import os
 from typing import Dict, Any
+import os
+import json
 
 
 def get_env(name: str, default: Any | None = None) -> Any:
@@ -115,3 +117,20 @@ def load_vlm_provider_config() -> Dict[str, Any]:
         }
 
     return {"provider": provider}
+
+# 新增：加载 prompts 配置
+def load_prompts_config(path: str | None = None) -> Dict[str, Any]:
+    """Load prompts configuration from JSON file.
+
+    If path is not provided, default to `<this_dir>/prompts.json`.
+    Returns empty dict on failure.
+    """
+    try:
+        base_dir = os.path.dirname(__file__)
+        cfg_path = path or os.path.join(base_dir, "prompts.json")
+        if not os.path.isfile(cfg_path):
+            return {}
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
